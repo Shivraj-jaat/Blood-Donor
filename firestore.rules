@@ -1,0 +1,59 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function currentUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isApprovedAdmin() {
+      return isSignedIn() && (
+        currentUserDoc().role == 'super_admin' ||
+        (currentUserDoc().role == 'admin' && currentUserDoc().approvalStatus == 'approved')
+      );
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && currentUserDoc().role == 'super_admin';
+    }
+
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isSuperAdmin());
+
+      // Users get immediate approval; Admins start as pending; Super Admin email must be configured securely.
+      allow create: if isSignedIn()
+        && request.auth.uid == userId
+        && (
+          (request.resource.data.role == 'user' && request.resource.data.approvalStatus == 'approved') ||
+          (request.resource.data.role == 'admin' && request.resource.data.approvalStatus == 'pending') ||
+          (request.resource.data.role == 'super_admin' && request.resource.data.approvalStatus == 'approved')
+        );
+
+      // Only Super Admin can approve/reject admin accounts or change roles.
+      allow update: if isSuperAdmin() || (
+        isSignedIn() &&
+        request.auth.uid == userId &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.approvalStatus == resource.data.approvalStatus
+      );
+    }
+
+    match /blood_requests/{requestId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.verificationStatus == 'pending_review'
+        && request.resource.data.certificateIssuedToday == false;
+      allow update, delete: if isApprovedAdmin();
+    }
+
+    match /donor_gallery/{photoId} {
+      // Public Home Page displays the Donor Wall to all visitors
+      allow read: if true;
+      allow create, update, delete: if isApprovedAdmin();
+    }
+  }
+}
